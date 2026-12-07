@@ -6,7 +6,7 @@ import sys
 import os
 # Adiciona o diretório raiz do projeto ao path se não estiver lá
 sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from use_case.noticias import noticias, noticias_bbc
+from use_case.noticias import noticias, noticias_bbc, noticias_salvas
 
 router = APIRouter(
     prefix="/api",
@@ -14,7 +14,7 @@ router = APIRouter(
 )
 
 @router.get('/noticias/clima')
-async def extrair_noticias_climaticas():
+def extrair_noticias_climaticas():
     """
     Extrai notícias sobre mudanças climáticas e salva em JSON.
     Retorna os dados extraídos e informações sobre os arquivos salvos.
@@ -39,7 +39,7 @@ async def extrair_noticias_climaticas():
         )
 
 @router.get('/noticias/bbc')
-async def extrair_noticias_bbc():
+def extrair_noticias_bbc():
     """
     Extrai notícias sobre mudanças climáticas da BBC Brasil e salva em JSON.
     Retorna os dados extraídos e informações sobre os arquivos salvos.
@@ -63,3 +63,11 @@ async def extrair_noticias_bbc():
             status_code=500
         )
 
+
+@router.get('/noticias/salvas')
+def listar_noticias_salvas():
+    """
+    Lista as notícias já coletadas e salvas em dados-noticias/, das mais recentes para as mais antigas.
+    """
+    dados = noticias_salvas()
+    return {"status": "success", "total_noticias": len(dados), "data": dados}

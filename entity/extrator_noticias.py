@@ -3,412 +3,282 @@ import re
 import json
 import time
 import hashlib
+import logging
+import unicodedata
 from datetime import datetime
 
 import requests
 from bs4 import BeautifulSoup
 
+logger = logging.getLogger(__name__)
 
-class BBCMudancasClimaticas:
-    """Extrator focado nas notícias de clima da BBC Brasil."""
-    
-    BBC_URL = 'https://www.bbc.com/portuguese/topics/cr50y580rjxt'
-    BBC_RSS_URL = 'https://feeds.bbci.co.uk/portuguese/rss.xml'  # Feed RSS geral da BBC Brasil
-    
+PASTA_DADOS = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'dados-noticias')
+
+# Padrões aplicados sobre o texto normalizado (minúsculo e sem acentos).
+PADROES_CLIMA = [
+    r'\bclim',                  # clima, climática, climatologia
+    r'\baquecimento',
+    r'efeito estufa',
+    r'\bcarbono', r'\bco2\b', r'\bmetano\b',
+    r'\bemiss',                 # emissão, emissões
+    r'\btemperatura', r'\bcalor\b', r'\bonda de calor',
+    r'\bsecas?\b', r'\bestiagem',
+    r'\benchente', r'\binunda', r'\bciclone', r'\bfuracao', r'\btempestade',
+    r'\bincendios? florest', r'\bqueimada',
+    r'\bdesmat',                # desmatamento
+    r'\bcop ?\d+\b', r'\bcop\b',
+    r'\bcombustive(l|is) fosse(l|is)', r'\bpetroleo',
+    r'\bgeleira', r'\bderretimento', r'\bnivel do mar',
+    r'\benergia (limpa|renovave[il]s?|solar|eolica)',
+    r'\btransicao energetica',
+]
+_REGEX_CLIMA = re.compile('|'.join(PADROES_CLIMA))
+
+# Descrições de RSS podem trazer o texto quase inteiro: nelas um termo solto não basta.
+MIN_TERMOS_DESCRICAO = 3
+
+
+def _normalizar(texto: str) -> str:
+    sem_acento = unicodedata.normalize('NFKD', texto).encode('ascii', 'ignore').decode('ascii')
+    return sem_acento.lower()
+
+
+def palavras_chave_encontradas(texto: str) -> list:
+    """Retorna os termos climáticos encontrados no texto (sem repetição)."""
+    achados = {m.group(0).strip() for m in _REGEX_CLIMA.finditer(_normalizar(texto))}
+    return sorted(achados)
+
+
+class ExtratorNoticiasBase:
+    """Comportamento comum aos extratores: requisição, filtro, salvamento e saída para LLM."""
+
+    nome = 'EXTRATOR BASE'
+    prefixo_arquivo = ''
+    pausa_entre_requisicoes = 0.5
+
     def __init__(self):
-        self.name = 'EXTRATOR MUDANÇAS CLIMÁTICAS - BBC BRASIL'
         self.noticias = []
         self.headers = {
-            'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36'
+            'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 '
+                          '(KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36'
         }
-        
+
+    # --- a ser implementado por cada fonte -------------------------------------------
+    def buscar_noticias(self, max_items: int = 10) -> list:
+        raise NotImplementedError
+
+    def _extrair_conteudo(self, url: str) -> str:
+        raise NotImplementedError
+
+    # --- utilitários comuns ---------------------------------------------------------
+    def _get(self, url: str, timeout: int = 10):
+        resp = requests.get(url, headers=self.headers, timeout=timeout)
+        if resp.status_code != 200:
+            logger.warning('%s: status %s em %s', self.nome, resp.status_code, url)
+            return None
+        return resp
+
+    def _montar_noticia(self, titulo: str, link: str, data_publicacao: str,
+                        palavras_chave: list, fonte: str) -> dict:
+        conteudo = self._extrair_conteudo(link) if link else ''
+        time.sleep(self.pausa_entre_requisicoes)
+        return {
+            'titulo': titulo,
+            'link': link,
+            'conteudo': conteudo,
+            'data_publicacao': data_publicacao,
+            'data_extracao': datetime.now().isoformat(),
+            'caracteres_conteudo': len(conteudo),
+            'palavras_chave_detectadas': palavras_chave,
+            'fonte': fonte,
+        }
+
     def _safe_filename(self, text: str) -> str:
         base = re.sub(r'[^0-9a-zA-Z\-_]', '_', text)[:80]
         h = hashlib.sha1(text.encode('utf-8')).hexdigest()[:10]
-        return f"bbc_{base}_{h}.json"
-        
-    def _extrair_conteudo_simples(self, url: str) -> str:
-        try:
-            print(f"[DEBUG BBC] Extraindo conteúdo de: {url}")
-            resp = requests.get(url, headers=self.headers, timeout=15)
-            if resp.status_code != 200:
-                print(f"[DEBUG BBC] Erro na requisição: {resp.status_code}")
-                return ''
-                
-            print(f"[DEBUG BBC] Tamanho do conteúdo: {len(resp.text)} bytes")
-            soup = BeautifulSoup(resp.text, 'html.parser')
-            
-            # Tenta diferentes estratégias para encontrar o conteúdo principal
-            
-            # 1. Estratégia: Procura o corpo do artigo
-            article_body = soup.find(['article', 'main'])
-            
-            # 2. Estratégia: Procura div com classe que indique conteúdo
-            if not article_body:
-                article_body = soup.find('div', class_=lambda c: c and ('story-body' in c or 'article' in c or 'content' in c))
-            
-            # 3. Estratégia: Usa toda a página
-            if not article_body:
-                article_body = soup.body
-                
-            if not article_body:
-                print("[DEBUG BBC] Não encontrou corpo do artigo")
-                return ''
-                
-            # Extrai os parágrafos do artigo, priorizando tags de conteúdo
-            paragrafos = []
-            
-            # Primeiro tenta encontrar elementos específicos de conteúdo
-            for p in article_body.find_all(['p', 'h1', 'h2', 'h3', 'h4', 'figcaption', 'blockquote']):
-                if p.text.strip():
-                    # Ignora elementos de navegação, copyright, etc
-                    text = p.text.strip()
-                    if len(text) > 10 and not ('cookies' in text.lower() or 'direitos' in text.lower() 
-                                             or 'copyright' in text.lower() or 'navegação' in text.lower()):
-                        paragrafos.append(text)
-            
-            # Se não encontrou nada, pega qualquer texto
-            if not paragrafos:
-                print("[DEBUG BBC] Tentando estratégia alternativa para extrair texto")
-                for elem in article_body.find_all(text=True):
-                    text = elem.strip()
-                    if len(text) > 20:  # Apenas textos significativos
-                        paragrafos.append(text)
-                    
-            conteudo = ' '.join(paragrafos)
-            conteudo = re.sub(r'\s+', ' ', conteudo).strip()
-            
-            print(f"[DEBUG BBC] Caracteres extraídos: {len(conteudo)}")
-            if len(conteudo) < 100:
-                print("[DEBUG BBC] Conteúdo muito curto, pode indicar falha na extração")
-                
-            return conteudo
-        except Exception as e:
-            print(f"[DEBUG BBC] Erro ao extrair conteúdo: {str(e)}")
-            return ''
-            
-    def _buscar_via_rss(self, max_items: int = 10) -> list:
-        """Busca notícias via RSS feed da BBC."""
-        try:
-            print(f"[DEBUG BBC] Tentando via RSS: {self.BBC_RSS_URL}")
-            resp = requests.get(self.BBC_RSS_URL, headers=self.headers, timeout=10)
-            
-            if resp.status_code != 200:
-                print(f"[DEBUG BBC] Falha na requisição RSS: {resp.status_code}")
-                return []
-            
-            soup = BeautifulSoup(resp.text, 'xml')
-            items = soup.find_all('item')[:max_items]
-            
-            print(f"[DEBUG BBC] Encontrados {len(items)} items no RSS")
-            
-            noticias = []
-            for item in items:
-                title = item.find('title').get_text().strip() if item.find('title') else ''
-                link = item.find('link').get_text().strip() if item.find('link') else ''
-                pub_date = item.find('pubDate').get_text().strip() if item.find('pubDate') else ''
-                
-                # Filtra apenas notícias relacionadas a clima/meio ambiente
-                if not any(termo in title.lower() for termo in ['clima', 'ambiente', 'carbon', 'emiss', 'poluição', 
-                                                               'temperatura', 'global', 'cop', 'desmatamento']):
-                    continue
-                
-                conteudo = self._extrair_conteudo_simples(link) if link else ''
-                
-                noticia = {
-                    'titulo': title,
-                    'link': link,
-                    'conteudo': conteudo,
-                    'data_publicacao': pub_date,
-                    'data_extracao': datetime.now().isoformat(),
-                    'caracteres_conteudo': len(conteudo),
-                    'fonte': 'BBC Brasil (RSS)'
-                }
-                
-                noticias.append(noticia)
-                time.sleep(0.5)
-            
-            return noticias
-        except Exception as e:
-            print(f"[DEBUG BBC] Erro ao buscar via RSS: {str(e)}")
-            return []
+        return f"{self.prefixo_arquivo}{base}_{h}.json"
 
-    def buscar_noticias(self, max_items: int = 10) -> list:
-        """Busca as notícias sobre clima da BBC Brasil e popula self.noticias."""
-        try:
-            resp = requests.get(self.BBC_URL, headers=self.headers, timeout=10)
-            if resp.status_code != 200:
-                print(f"[DEBUG BBC] Falha na requisição web: {resp.status_code}")
-                # Se a página principal falhar, tenta o RSS
-                return self._buscar_via_rss(max_items)
-                
-            soup = BeautifulSoup(resp.text, 'html.parser')
-            
-            # Vamos imprimir algumas informações para debug
-            print(f"[DEBUG BBC] URL: {self.BBC_URL}")
-            print(f"[DEBUG BBC] Status code: {resp.status_code}")
-            print(f"[DEBUG BBC] Tamanho do HTML: {len(resp.text)} bytes")
-            
-            # Vamos tentar diferentes seletores para encontrar as notícias
-            # 1. Tentativa: artigos ou promos
-            noticias_items = soup.find_all(['article', 'div'], class_=['media', 'gs-o-media', 'gs-c-promo'])
-            
-            # 2. Tentativa: links dentro da main area
-            if not noticias_items:
-                main_content = soup.find('main')
-                if main_content:
-                    noticias_items = main_content.find_all('a', href=True)
-            
-            # 3. Tentativa: qualquer div que pareça uma notícia
-            if not noticias_items:
-                noticias_items = soup.find_all('div', class_=lambda c: c and ('promo' in c.lower() or 'headline' in c.lower()))
-                
-            print(f"[DEBUG BBC] Encontrados {len(noticias_items)} possíveis items")
-            
-            items = noticias_items[:max_items]
-            
-            noticias = []
-            for item in items:
-                # Extrai título e link com estratégias diferentes dependendo do elemento
-                title = ""
-                link = ""
-                
-                # Se o item for um link (a)
-                if item.name == 'a':
-                    link_href = item.get('href', '')
-                    title = item.get_text().strip()
-                    
-                    # Pega o texto do título se tiver algum heading
-                    heading = item.find(['h1', 'h2', 'h3', 'h4'])
-                    if heading:
-                        title = heading.get_text().strip()
-                    
-                # Se for artigo ou div
-                else:
-                    # Procura título em qualquer heading
-                    titulo_element = item.find(['h1', 'h2', 'h3', 'h4'])
-                    if titulo_element:
-                        title = titulo_element.get_text().strip()
-                    
-                    # Procura link
-                    link_element = item.find('a')
-                    if link_element:
-                        link_href = link_element.get('href', '')
-                    else:
-                        link_href = ""
-                
-                # Se não encontrou título ou link, pula
-                if not title or not link_href:
-                    continue
-                    
-                # Limpa o título de espaços extras
-                title = re.sub(r'\s+', ' ', title).strip()
-                
-                # A BBC usa links relativos, então precisamos completar a URL
-                if link_href.startswith('/'):
-                    link = f"https://www.bbc.com{link_href}"
-                else:
-                    link = link_href
-                
-                print(f"[DEBUG BBC] Encontrado: {title[:50]}... | {link}")
-                    
-                # Tenta extrair a data, mas é complexo na BBC
-                date_element = item.find('time', {'data-testid': 'timestamp'})
-                pub_date = date_element.get('datetime') if date_element else datetime.now().isoformat()
-                
-                # Extrai conteúdo
-                conteudo = self._extrair_conteudo_simples(link)
-                
-                noticia = {
-                    'titulo': title,
-                    'link': link,
-                    'conteudo': conteudo,
-                    'data_publicacao': pub_date,
-                    'data_extracao': datetime.now().isoformat(),
-                    'caracteres_conteudo': len(conteudo),
-                    'fonte': 'BBC Brasil'
-                }
-                
-                noticias.append(noticia)
-                time.sleep(0.5)  # Pausa entre requisições para não sobrecarregar o servidor
-                
-            self.noticias = noticias
-            
-            # Se não encontrou notícias na página web, tenta o feed RSS
-            if not noticias:
-                print("[DEBUG BBC] Não encontrou notícias na página principal, tentando RSS")
-                noticias = self._buscar_via_rss(max_items)
-                self.noticias = noticias
-                
-            return noticias
-        except Exception as e:
-            print(f"[DEBUG BBC] Erro ao buscar notícias: {str(e)}")
-            # Em caso de erro, tenta o RSS como fallback
-            noticias = self._buscar_via_rss(max_items)
-            self.noticias = noticias
-            return noticias
-            
-    def _pasta_dados(self) -> str:
-        raiz = os.path.dirname(os.path.dirname(__file__))
-        pasta = os.path.join(raiz, 'dados-noticias')
-        os.makedirs(pasta, exist_ok=True)
-        return pasta
-        
     def salvar_em_json(self) -> list:
-        pasta = self._pasta_dados()
-        salvados = []
+        os.makedirs(PASTA_DADOS, exist_ok=True)
+        salvos = []
         for n in self.noticias:
             nome = self._safe_filename(n.get('titulo') or n.get('link') or datetime.now().isoformat())
-            caminho = os.path.join(pasta, nome)
+            caminho = os.path.join(PASTA_DADOS, nome)
             try:
                 with open(caminho, 'w', encoding='utf-8') as f:
                     json.dump(n, f, ensure_ascii=False, indent=2)
-                salvados.append(caminho)
-            except Exception:
-                continue
-        return salvados
-        
+                salvos.append(caminho)
+            except OSError as e:
+                logger.warning('Falha ao salvar %s: %s', caminho, e)
+        return salvos
+
     def obter_dados_para_llm(self) -> dict:
         if not self.noticias:
             self.buscar_noticias()
-            
-        if not self.noticias:
-            return {
-                'fonte': self.name,
-                'total_noticias': 0,
-                'data_extracao': datetime.now().isoformat(),
-                'noticias_para_llm': [],
-                'arquivos_salvos': []
-            }
-            
-        arquivos = self.salvar_em_json()
-        
+
+        arquivos = self.salvar_em_json() if self.noticias else []
         return {
-            'fonte': self.name,
+            'fonte': self.nome,
             'total_noticias': len(self.noticias),
             'data_extracao': datetime.now().isoformat(),
             'noticias_para_llm': self.noticias,
-            'arquivos_salvos': arquivos
+            'arquivos_salvos': arquivos,
         }
 
+    def _buscar_rss(self, url: str, max_items: int, fonte: str) -> list:
+        """Lê um feed RSS e mantém só os itens com termos climáticos no título ou na descrição."""
+        resp = self._get(url)
+        if resp is None:
+            return []
 
-class NoticiasMudancasClimaticas:
+        soup = BeautifulSoup(resp.text, 'xml')
+        noticias = []
+        for item in soup.find_all('item'):
+            if len(noticias) >= max_items:
+                break
+
+            def campo(tag):
+                el = item.find(tag)
+                return el.get_text().strip() if el else ''
+
+            titulo = campo('title')
+            descricao = BeautifulSoup(campo('description'), 'html.parser').get_text(' ')
+            chaves_titulo = palavras_chave_encontradas(titulo)
+            chaves_descricao = palavras_chave_encontradas(descricao)
+            if not chaves_titulo and len(chaves_descricao) < MIN_TERMOS_DESCRICAO:
+                logger.info('%s: ignorada (fora do tema): %s', self.nome, titulo)
+                continue
+
+            # No G1 o GUID costuma trazer a URL completa; o <link> é o fallback.
+            link = campo('guid') if campo('guid').startswith('http') else campo('link')
+            chaves = sorted(set(chaves_titulo) | set(chaves_descricao))
+            noticias.append(self._montar_noticia(titulo, link, campo('pubDate'), chaves, fonte))
+        return noticias
+
+
+class BBCMudancasClimaticas(ExtratorNoticiasBase):
+    """Extrator focado nas notícias de clima da BBC Brasil."""
+
+    BBC_URL = 'https://www.bbc.com/portuguese/topics/cr50y580rjxt'
+    BBC_RSS_URL = 'https://feeds.bbci.co.uk/portuguese/rss.xml'  # Feed RSS geral da BBC Brasil
+
+    nome = 'EXTRATOR MUDANÇAS CLIMÁTICAS - BBC BRASIL'
+    prefixo_arquivo = 'bbc_'
+
+    def _extrair_conteudo(self, url: str) -> str:
+        try:
+            resp = self._get(url, timeout=15)
+            if resp is None:
+                return ''
+            soup = BeautifulSoup(resp.text, 'html.parser')
+
+            corpo = (soup.find(['article', 'main'])
+                     or soup.find('div', class_=lambda c: c and ('story-body' in c or 'article' in c or 'content' in c))
+                     or soup.body)
+            if not corpo:
+                return ''
+
+            ignorar = ('cookies', 'direitos', 'copyright', 'navegação')
+            paragrafos = [
+                el.get_text().strip()
+                for el in corpo.find_all(['p', 'h1', 'h2', 'h3', 'h4', 'figcaption', 'blockquote'])
+                if len(el.get_text().strip()) > 10
+                and not any(t in el.get_text().lower() for t in ignorar)
+            ]
+            if not paragrafos:
+                paragrafos = [s.strip() for s in corpo.find_all(string=True) if len(s.strip()) > 20]
+
+            return re.sub(r'\s+', ' ', ' '.join(paragrafos)).strip()
+        except requests.RequestException as e:
+            logger.warning('BBC: erro ao extrair %s: %s', url, e)
+            return ''
+
+    def _buscar_na_pagina(self, max_items: int) -> list:
+        resp = self._get(self.BBC_URL)
+        if resp is None:
+            return []
+        soup = BeautifulSoup(resp.text, 'html.parser')
+
+        itens = soup.find_all(['article', 'div'], class_=['media', 'gs-o-media', 'gs-c-promo'])
+        if not itens and soup.find('main'):
+            itens = soup.find('main').find_all('a', href=True)
+        if not itens:
+            itens = soup.find_all('div', class_=lambda c: c and ('promo' in c.lower() or 'headline' in c.lower()))
+
+        noticias, vistos = [], set()
+        for item in itens:
+            if len(noticias) >= max_items:
+                break
+
+            heading = item.find(['h1', 'h2', 'h3', 'h4'])
+            titulo = heading.get_text() if heading else (item.get_text() if item.name == 'a' else '')
+            titulo = re.sub(r'\s+', ' ', titulo).strip()
+            ancora = item if item.name == 'a' else item.find('a')
+            href = ancora.get('href', '') if ancora else ''
+            if len(titulo) < 15 or not href:  # descarta paginação ("1", "2"...) e links soltos
+                continue
+
+            link = f'https://www.bbc.com{href}' if href.startswith('/') else href
+            if link in vistos:
+                continue
+            vistos.add(link)
+
+            # A página de tópico mistura assuntos: só fica o que tem termo climático no título.
+            chaves = palavras_chave_encontradas(titulo)
+            if not chaves:
+                logger.info('BBC: ignorada (fora do tema): %s', titulo)
+                continue
+
+            data_el = item.find('time')
+            data_pub = data_el.get('datetime', '') if data_el else ''
+            noticias.append(self._montar_noticia(titulo, link, data_pub, chaves, 'BBC Brasil'))
+        return noticias
+
+    def buscar_noticias(self, max_items: int = 10) -> list:
+        """Busca na página de clima da BBC Brasil; se nada for encontrado, usa o RSS geral."""
+        try:
+            noticias = self._buscar_na_pagina(max_items)
+        except requests.RequestException as e:
+            logger.warning('BBC: erro na página de tópico: %s', e)
+            noticias = []
+
+        if not noticias:
+            logger.info('BBC: nada na página de tópico, tentando o RSS')
+            try:
+                noticias = self._buscar_rss(self.BBC_RSS_URL, max_items, 'BBC Brasil (RSS)')
+            except requests.RequestException as e:
+                logger.warning('BBC: erro no RSS: %s', e)
+                noticias = []
+
+        self.noticias = noticias
+        return noticias
+
+
+class NoticiasMudancasClimaticas(ExtratorNoticiasBase):
     """Extrator focado no feed RSS do G1 - Meio Ambiente."""
 
     RSS_URL = 'https://g1.globo.com/rss/g1/meio-ambiente/'
 
-    def __init__(self):
-        self.name = 'EXTRATOR MUDANÇAS CLIMÁTICAS - G1 RSS'
-        self.noticias = []
-        self.headers = {
-            'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36'
-        }
+    nome = 'EXTRATOR MUDANÇAS CLIMÁTICAS - G1 RSS'
+    pausa_entre_requisicoes = 0.3
 
-    def _safe_filename(self, text: str) -> str:
-        base = re.sub(r'[^0-9a-zA-Z\-_]', '_', text)[:80]
-        h = hashlib.sha1(text.encode('utf-8')).hexdigest()[:10]
-        return f"{base}_{h}.json"
-
-    def _extrair_conteudo_simples(self, url: str) -> str:
+    def _extrair_conteudo(self, url: str) -> str:
         try:
-            resp = requests.get(url, headers=self.headers, timeout=10)
-            if resp.status_code != 200:
+            resp = self._get(url)
+            if resp is None:
                 return ''
             soup = BeautifulSoup(resp.text, 'html.parser')
             paragrafos = [p.get_text().strip() for p in soup.find_all('p') if p.get_text().strip()]
-            conteudo = ' '.join(paragrafos)
-            conteudo = re.sub(r'\s+', ' ', conteudo).strip()
-            return conteudo  # Removendo o limite de 3000 caracteres para pegar todo o conteúdo
-        except Exception:
+            return re.sub(r'\s+', ' ', ' '.join(paragrafos)).strip()
+        except requests.RequestException as e:
+            logger.warning('G1: erro ao extrair %s: %s', url, e)
             return ''
 
     def buscar_noticias(self, max_items: int = 10) -> list:
-        """Busca o RSS do G1 Meio Ambiente e popula self.noticias."""
+        """Busca o RSS do G1 Meio Ambiente, mantendo só as notícias sobre clima."""
         try:
-            resp = requests.get(self.RSS_URL, headers=self.headers, timeout=10)
-            if resp.status_code != 200:
-                return []
-
-            soup = BeautifulSoup(resp.text, 'xml')
-            items = soup.find_all('item')[:max_items]
-
-            noticias = []
-            for item in items:
-                title = item.find('title').get_text().strip() if item.find('title') else ''
-                
-                # Obtém o link diretamente do GUID, que normalmente tem a URL completa
-                link = ''
-                guid = item.find('guid')
-                if guid:
-                    link = guid.get_text().strip()
-                
-                # Se não conseguiu pelo GUID, tenta pelo elemento link
-                if not link:
-                    link_element = item.find('link')
-                    if link_element:
-                        link = link_element.get_text().strip()
-                
-                pub_date = item.find('pubDate').get_text().strip() if item.find('pubDate') else ''
-
-                # Obtém conteúdo da página
-                conteudo = self._extrair_conteudo_simples(link) if link else ''
-                
-                noticia = {
-                    'titulo': title,
-                    'link': link,
-                    'conteudo': conteudo,
-                    'data_publicacao': pub_date,
-                    'data_extracao': datetime.now().isoformat(),
-                    'caracteres_conteudo': len(conteudo)
-                }
-                noticias.append(noticia)
-                time.sleep(0.3)
-
-            self.noticias = noticias
-            return noticias
-        except Exception:
-            return []
-
-    def _pasta_dados(self) -> str:
-        raiz = os.path.dirname(os.path.dirname(__file__))
-        pasta = os.path.join(raiz, 'dados-noticias')
-        os.makedirs(pasta, exist_ok=True)
-        return pasta
-
-    def salvar_em_json(self) -> list:
-        pasta = self._pasta_dados()
-        salvados = []
-        for n in self.noticias:
-            nome = self._safe_filename(n.get('titulo') or n.get('link') or datetime.now().isoformat())
-            caminho = os.path.join(pasta, nome)
-            try:
-                with open(caminho, 'w', encoding='utf-8') as f:
-                    json.dump(n, f, ensure_ascii=False, indent=2)
-                salvados.append(caminho)
-            except Exception:
-                continue
-        return salvados
-
-    def obter_dados_para_llm(self) -> dict:
-        if not self.noticias:
-            self.buscar_noticias()
-
-        if not self.noticias:
-            return {
-                'fonte': self.name,
-                'total_noticias': 0,
-                'data_extracao': datetime.now().isoformat(),
-                'noticias_para_llm': [],
-                'arquivos_salvos': []
-            }
-
-        arquivos = self.salvar_em_json()
-
-        return {
-            'fonte': self.name,
-            'total_noticias': len(self.noticias),
-            'data_extracao': datetime.now().isoformat(),
-            'noticias_para_llm': self.noticias,
-            'arquivos_salvos': arquivos
-        }
-
+            self.noticias = self._buscar_rss(self.RSS_URL, max_items, 'G1 Meio Ambiente')
+        except requests.RequestException as e:
+            logger.warning('G1: erro no RSS: %s', e)
+            self.noticias = []
+        return self.noticias

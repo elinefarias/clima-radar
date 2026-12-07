@@ -1,0 +1,263 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Clima Radar</title>
+<style>
+  :root {
+    --fundo: #f4f6f2;
+    --cartao: #ffffff;
+    --texto: #1f2a24;
+    --suave: #5d6b63;
+    --borda: #dde3dc;
+    --verde: #2f7d4f;
+    --verde-escuro: #225c3a;
+    --g1: #c4170c;
+    --bbc: #1d1d1b;
+    --chip: #e7f1ea;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    background: var(--fundo);
+    color: var(--texto);
+    line-height: 1.5;
+  }
+  header {
+    background: linear-gradient(135deg, #1e5a3a, #2f7d4f 60%, #4a9c6a);
+    color: #fff;
+    padding: 2rem 1.5rem 1.6rem;
+  }
+  .container { max-width: 1100px; margin: 0 auto; }
+  header h1 { margin: 0; font-size: 1.8rem; }
+  header p { margin: .3rem 0 0; opacity: .9; }
+
+  .painel {
+    display: flex; flex-wrap: wrap; gap: .75rem; align-items: center;
+    margin-top: 1.3rem;
+  }
+  button {
+    font: inherit; font-weight: 600;
+    border: 0; border-radius: 8px; cursor: pointer;
+    padding: .65rem 1.1rem;
+    background: #fff; color: var(--verde-escuro);
+    transition: transform .1s, opacity .2s;
+  }
+  button:hover:not(:disabled) { transform: translateY(-1px); }
+  button:disabled { opacity: .6; cursor: wait; }
+  .status { font-size: .95rem; display: flex; align-items: center; gap: .5rem; }
+  .spinner {
+    width: 16px; height: 16px; border-radius: 50%;
+    border: 2px solid rgba(255,255,255,.4); border-top-color: #fff;
+    animation: gira .8s linear infinite;
+  }
+  @keyframes gira { to { transform: rotate(360deg); } }
+
+  main { padding: 1.5rem; }
+  .resumo { display: flex; flex-wrap: wrap; gap: 1rem; margin-bottom: 1.2rem; }
+  .numero {
+    background: var(--cartao); border: 1px solid var(--borda); border-radius: 10px;
+    padding: .8rem 1.1rem; min-width: 140px;
+  }
+  .numero strong { display: block; font-size: 1.6rem; }
+  .numero span { color: var(--suave); font-size: .85rem; }
+
+  .filtros { display: flex; flex-wrap: wrap; gap: .6rem; margin-bottom: 1.2rem; }
+  .filtros input, .filtros select {
+    font: inherit; padding: .55rem .8rem;
+    border: 1px solid var(--borda); border-radius: 8px; background: #fff;
+  }
+  .filtros input { flex: 1; min-width: 220px; }
+
+  .grade { display: grid; grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); gap: 1rem; }
+  .noticia {
+    background: var(--cartao); border: 1px solid var(--borda); border-radius: 12px;
+    padding: 1.1rem; display: flex; flex-direction: column; gap: .55rem;
+  }
+  .noticia.nova { outline: 2px solid var(--verde); }
+  .meta { display: flex; justify-content: space-between; align-items: center; font-size: .8rem; color: var(--suave); }
+  .fonte { font-weight: 700; color: #fff; padding: .1rem .5rem; border-radius: 4px; font-size: .75rem; }
+  .fonte.g1 { background: var(--g1); }
+  .fonte.bbc { background: var(--bbc); }
+  .noticia h2 { font-size: 1.05rem; margin: 0; line-height: 1.35; }
+  .trecho { color: var(--suave); font-size: .92rem; margin: 0; }
+  .chips { display: flex; flex-wrap: wrap; gap: .3rem; }
+  .chip { background: var(--chip); color: var(--verde-escuro); font-size: .75rem; padding: .1rem .5rem; border-radius: 999px; }
+  .acoes { display: flex; gap: 1rem; margin-top: auto; padding-top: .3rem; font-size: .9rem; }
+  .acoes a, .acoes button {
+    color: var(--verde); background: none; padding: 0; font-weight: 600; text-decoration: none;
+  }
+  .vazio { text-align: center; color: var(--suave); padding: 3rem 1rem; }
+
+  dialog {
+    border: 0; border-radius: 14px; padding: 0;
+    width: min(760px, 92vw); max-height: 85vh;
+  }
+  dialog::backdrop { background: rgba(20, 30, 25, .55); }
+  .dialogo-topo {
+    position: sticky; top: 0; background: #fff;
+    padding: 1.2rem 1.4rem .8rem; border-bottom: 1px solid var(--borda);
+  }
+  .dialogo-topo h2 { margin: .4rem 0 0; font-size: 1.25rem; }
+  .dialogo-corpo { padding: 1rem 1.4rem 1.4rem; white-space: pre-line; }
+  .fechar { position: absolute; right: 1rem; top: .8rem; background: none; padding: 0; font-size: .9rem; color: var(--verde); }
+</style>
+</head>
+<body>
+
+<header>
+  <div class="container">
+    <h1>Clima Radar</h1>
+    <p>Notícias sobre mudanças climáticas coletadas do G1 e da BBC Brasil</p>
+    <div class="painel">
+      <button id="btn-g1" onclick="coletar('clima', 'G1')">Coletar do G1</button>
+      <button id="btn-bbc" onclick="coletar('bbc', 'BBC Brasil')">Coletar da BBC</button>
+      <span class="status" id="status"></span>
+    </div>
+  </div>
+</header>
+
+<main class="container">
+  <section class="resumo" id="resumo"></section>
+
+  <section class="filtros">
+    <input id="busca" type="search" placeholder="Buscar por título, conteúdo ou palavra-chave…" oninput="renderizar()">
+    <select id="filtro-fonte" onchange="renderizar()">
+      <option value="">Todas as fontes</option>
+      <option value="g1">G1</option>
+      <option value="bbc">BBC Brasil</option>
+    </select>
+  </section>
+
+  <section class="grade" id="grade"></section>
+</main>
+
+<dialog id="dialogo">
+  <div class="dialogo-topo">
+    <button class="fechar" onclick="document.getElementById('dialogo').close()" >Fechar</button>
+    <div class="meta" id="dialogo-meta"></div>
+    <h2 id="dialogo-titulo"></h2>
+  </div>
+  <div class="dialogo-corpo" id="dialogo-corpo"></div>
+</dialog>
+
+<script>
+  let noticias = [];
+  let linksNovos = new Set();
+
+  const ehBBC = n => (n.fonte || '').toLowerCase().includes('bbc');
+
+  function escapar(texto) {
+    const div = document.createElement('div');
+    div.textContent = texto ?? '';
+    return div.innerHTML;
+  }
+
+  function formatarData(valor) {
+    if (!valor) return '';
+    const d = new Date(valor);
+    return isNaN(d) ? valor : d.toLocaleDateString('pt-BR', { day: '2-digit', month: 'short', year: 'numeric' });
+  }
+
+  async function carregarSalvas() {
+    const resp = await fetch('/api/noticias/salvas');
+    const json = await resp.json();
+    noticias = json.data || [];
+    renderizar();
+  }
+
+  async function coletar(rota, nome) {
+    const botoes = document.querySelectorAll('.painel button');
+    const status = document.getElementById('status');
+    botoes.forEach(b => b.disabled = true);
+    status.innerHTML = `<span class="spinner"></span> Coletando notícias de ${nome}… isso pode levar alguns segundos.`;
+
+    try {
+      const resp = await fetch(`/api/noticias/${rota}`);
+      const json = await resp.json();
+      if (json.status !== 'success') throw new Error(json.message || 'Erro desconhecido');
+
+      const coletadas = json.data.noticias_para_llm || [];
+      linksNovos = new Set(coletadas.map(n => n.link));
+      status.textContent = coletadas.length
+        ? `${coletadas.length} notícia(s) sobre clima coletada(s) de ${nome}. As novas aparecem destacadas.`
+        : `Nenhuma notícia sobre clima encontrada agora em ${nome}.`;
+      await carregarSalvas();
+    } catch (erro) {
+      status.textContent = `Falha ao coletar de ${nome}: ${erro.message}`;
+    } finally {
+      botoes.forEach(b => b.disabled = false);
+    }
+  }
+
+  function renderizarResumo() {
+    const g1 = noticias.filter(n => !ehBBC(n)).length;
+    const bbc = noticias.length - g1;
+    const termos = {};
+    noticias.forEach(n => (n.palavras_chave_detectadas || []).forEach(t => termos[t] = (termos[t] || 0) + 1));
+    const top = Object.entries(termos).sort((a, b) => b[1] - a[1])[0];
+
+    document.getElementById('resumo').innerHTML = `
+      <div class="numero"><strong>${noticias.length}</strong><span>notícias salvas</span></div>
+      <div class="numero"><strong>${g1}</strong><span>do G1</span></div>
+      <div class="numero"><strong>${bbc}</strong><span>da BBC Brasil</span></div>
+      <div class="numero"><strong>${top ? escapar(top[0]) : '–'}</strong><span>termo mais frequente</span></div>`;
+  }
+
+  function renderizar() {
+    renderizarResumo();
+    const busca = document.getElementById('busca').value.trim().toLowerCase();
+    const fonte = document.getElementById('filtro-fonte').value;
+
+    const lista = noticias.filter(n => {
+      if (fonte === 'bbc' && !ehBBC(n)) return false;
+      if (fonte === 'g1' && ehBBC(n)) return false;
+      if (!busca) return true;
+      const alvo = [n.titulo, n.conteudo, ...(n.palavras_chave_detectadas || [])].join(' ').toLowerCase();
+      return alvo.includes(busca);
+    });
+
+    const grade = document.getElementById('grade');
+    if (!lista.length) {
+      grade.innerHTML = `<p class="vazio">${noticias.length
+        ? 'Nenhuma notícia corresponde aos filtros.'
+        : 'Nenhuma notícia salva ainda. Use os botões acima para coletar.'}</p>`;
+      return;
+    }
+
+    grade.innerHTML = lista.map(n => {
+      const i = noticias.indexOf(n);
+      const trecho = (n.conteudo || '').slice(0, 220);
+      return `
+        <article class="noticia ${linksNovos.has(n.link) ? 'nova' : ''}">
+          <div class="meta">
+            <span class="fonte ${ehBBC(n) ? 'bbc' : 'g1'}">${ehBBC(n) ? 'BBC' : 'G1'}</span>
+            <span>${escapar(formatarData(n.data_publicacao) || formatarData(n.data_extracao))}</span>
+          </div>
+          <h2>${escapar(n.titulo)}</h2>
+          <p class="trecho">${escapar(trecho)}${(n.conteudo || '').length > 220 ? '…' : ''}</p>
+          <div class="chips">${(n.palavras_chave_detectadas || []).map(t => `<span class="chip">${escapar(t)}</span>`).join('')}</div>
+          <div class="acoes">
+            <button onclick="abrir(${i})">Ler texto completo</button>
+            ${n.link ? `<a href="${escapar(n.link)}" target="_blank" rel="noopener">Ver no site</a>` : ''}
+          </div>
+        </article>`;
+    }).join('');
+  }
+
+  function abrir(i) {
+    const n = noticias[i];
+    document.getElementById('dialogo-meta').innerHTML =
+      `<span class="fonte ${ehBBC(n) ? 'bbc' : 'g1'}">${escapar(n.fonte)}</span>
+       <span>${(n.caracteres_conteudo || 0).toLocaleString('pt-BR')} caracteres</span>`;
+    document.getElementById('dialogo-titulo').textContent = n.titulo;
+    document.getElementById('dialogo-corpo').textContent = n.conteudo || 'Conteúdo não disponível.';
+    document.getElementById('dialogo').showModal();
+  }
+
+  carregarSalvas();
+</script>
+</body>
+</html>
