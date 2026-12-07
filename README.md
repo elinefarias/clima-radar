@@ -1,6 +1,6 @@
 # 🌍 Ceará Científico - Extrator de Notícias sobre Mudanças Climáticas
 
-Este projeto extrai notícias relacionadas a mudanças climáticas e prepara dados estruturados para análise com LLMs e geração de gráficos.
+Sistema inteligente de extração, processamento e análise de notícias sobre mudanças climáticas, utilizando técnicas de coleta de dados e inteligência artificial para gerar informações estruturadas e apoiar a compreensão dos desafios ambientais.
 
 ## 🚀 Como Usar
 
